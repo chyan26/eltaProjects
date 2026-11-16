@@ -44,6 +44,7 @@ mlb_highlight_groundtruth.py
 """
 
 import argparse
+import functools
 import os
 import shutil
 import subprocess
@@ -55,19 +56,34 @@ from typing import List, Optional
 import cv2
 import numpy as np
 
-from mlb_events import (
-    DEFAULT_CACHE_DIR,
-    GameData,
-    GameEvent,
-    HalfInningMarker,
-    add_selection_args,
-    ensure_parent_dir,
-    format_iso,
-    load_game_data,
-    select_from_args,
-    write_csv_atomic,
-    write_json_atomic,
-)
+if __package__:
+    from .mlb_events import (
+        DEFAULT_CACHE_DIR,
+        GameData,
+        GameEvent,
+        HalfInningMarker,
+        add_selection_args,
+        ensure_parent_dir,
+        format_iso,
+        load_game_data,
+        select_from_args,
+        write_csv_atomic,
+        write_json_atomic,
+    )
+else:
+    from mlb_events import (
+        DEFAULT_CACHE_DIR,
+        GameData,
+        GameEvent,
+        HalfInningMarker,
+        add_selection_args,
+        ensure_parent_dir,
+        format_iso,
+        load_game_data,
+        select_from_args,
+        write_csv_atomic,
+        write_json_atomic,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -168,6 +184,22 @@ class AudioCalibration:
     at_window_edge: bool   # 峰值落在搜尋視窗邊緣：真正的事件可能在視窗之外，請存疑
 
 
+@functools.lru_cache(maxsize=32)
+def _has_audio_stream(video_path: str) -> bool:
+    command = [
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=index", "-of", "csv=p=0", video_path,
+    ]
+    try:
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError("音訊檢查需要可執行的 ffprobe") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise RuntimeError(f"無法檢查影片音軌：{detail}") from exc
+    return bool(result.stdout.strip())
+
+
 def calibrate_event_with_audio(
     video_path: str,
     predicted_seconds: float,
@@ -176,6 +208,8 @@ def calibrate_event_with_audio(
     sample_rate: int = 16000,
 ) -> Optional[AudioCalibration]:
     """在 API 預測時間附近尋找音訊能量上升沿；找不到任何上升沿時回傳 None。"""
+    if not _has_audio_stream(video_path):
+        raise RuntimeError(f"影片沒有音軌，無法執行音訊校準：{video_path}")
     start_seconds = max(predicted_seconds - search_before, 0.0)
     duration_seconds = search_before + search_after
     command = [
@@ -200,8 +234,11 @@ def calibrate_event_with_audio(
     ]
     try:
         result = subprocess.run(command, check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except FileNotFoundError as exc:
         raise RuntimeError("音訊校準需要可執行的 ffmpeg") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg 音訊校準失敗：{detail}") from exc
 
     samples = np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32)
     if samples.size < sample_rate // 10:
@@ -478,14 +515,18 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         parser.error("片段模式必須提供 --anchor-video-seconds 或 --auto-anchor")
     if args.clip_inning is None and args.game_offset_seconds is None:
         parser.error("完整影片模式必須提供 --game-offset-seconds")
-    if args.audio_calibrate and shutil.which("ffmpeg") is None:
-        parser.error("--audio-calibrate 需要 ffmpeg，但在 PATH 中找不到")
+    if args.audio_calibrate:
+        missing = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+        if missing:
+            parser.error(f"--audio-calibrate 需要 {', '.join(missing)}，但在 PATH 中找不到")
 
 
 def main():
     parser = build_parser()
     args = parser.parse_args()
     validate_args(parser, args)
+    if args.audio_calibrate and not _has_audio_stream(args.video):
+        parser.error(f"影片沒有音軌，無法使用 --audio-calibrate：{args.video}")
 
     # 先做便宜的檢查：影片打不開、輸出路徑建不起來，都不要等到跑完才發現
     ensure_parent_dir(args.out)

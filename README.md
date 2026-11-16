@@ -21,8 +21,11 @@ MLB 資料工具整合 `/feed/live` 與 `/content` API，將逐球事件換算�
 ├── sport_hightlight/                 # MLB ground truth 與事件短片產生
 │   ├── csv_data/                     # ground truth CSV
 │   ├── dataset/                      # 事件短片與 manifest
+│   ├── mlb_game_lookup.py            # 依日期/球隊查詢 game_pk
+│   ├── mlb_events.py                 # MLB 事件資料（不需要影片）
+│   ├── mlb_highlight_groundtruth.py  # 將事件時間對齊轉播影片
 │   ├── make_clip.py
-│   └── mlb_highlight_groundtruth.py
+│   └── ...
 ├── target_mask/                      # 國旗偵測與遮罩
 │   └── mask_flags.py
 ├── tests/                            # 網頁後端與工作流程測試
@@ -63,6 +66,30 @@ python -m pip install git+https://github.com/facebookresearch/sam2.git
 ```
 
 程式會透過 Hugging Face 載入 Grounding DINO 與 SAM 2 預訓練模型，第一次執行時需要網路連線並下載模型權重。`--device auto` 依序使用 NVIDIA 顯卡（CUDA）、Apple Silicon 的 MPS，都沒有時使用 CPU；也可用 `--device cuda`、`--device mps` 或 `--device cpu` 指定裝置。使用 CUDA 時，請安裝支援 CUDA 的 PyTorch 版本。
+
+## MLB 程式執行順序
+
+若不知道比賽的 `game_pk`，先用日期與對戰隊伍查詢；雙重賽可能會列出多場，請選擇正確的 `game_pk`：
+
+```bash
+python sport_hightlight/mlb_game_lookup.py \
+  --date 2026-09-13 --teams reds brewers
+```
+
+`mlb_events.py` 可獨立輸出不含影片時間的事件 CSV，不是影片剪輯流程的必要步驟：
+
+```bash
+python sport_hightlight/mlb_events.py \
+  --game-pk 823734 \
+  --out sport_hightlight/csv_data/823734_events.csv
+```
+
+要產生事件短片時，執行順序是：
+
+1. `mlb_highlight_groundtruth.py`：用 `game_pk`、來源影片及 anchor 設定產生含 `predicted_video_seconds` 的 ground truth CSV。此程式會自行載入 MLB 資料（可沿用 `mlb_events.py` 的快取），不必先執行 `mlb_events.py`。
+2. `make_clip.py`：將該 ground truth CSV 與同一支來源影片一起輸入，產生短片和 `manifest.csv`。
+
+`mlb_events.py` 的輸出只有 UTC 事件時間，沒有 `predicted_video_seconds`，不能直接當作 `make_clip.py --ground-truth` 的輸入。下方「產生單一半局 ground truth」或「完整轉播模式」及「產生短片資料集」有完整指令範例。
 
 ## 產生單一半局 ground truth
 
@@ -159,7 +186,9 @@ python sport_hightlight/make_clip.py \
   --out-dir sport_hightlight/dataset/bottom2
 ```
 
-需要系統安裝 `ffmpeg` 與 `ffprobe`。`positive` 是 MLB 官方精華事件，其餘事件放在 `hard_negative`；兩者與 `manifest.csv` 都位於輸出目錄。短片不進版控（見 `.gitignore`），只保留 `manifest.csv`。
+需要系統安裝 `ffmpeg` 與 `ffprobe`。只有 `highlight_status=matched` 會放進 `positive`，只有 `highlight_status=none` 會放進 `hard_negative`；`ambiguous`、`unknown` 或缺少狀態的事件會排除，避免把尚未確認的事件污染成負樣本。舊版 CSV 若缺少 `highlight_status`，請重新產生 ground truth。短片不進版控（見 `.gitignore`），只保留 `manifest.csv`。
+
+音訊校準值預設只有在上升沿強度至少為 `0.5`、峰值不在搜尋視窗邊緣，且絕對偏移不超過 `1` 秒時才會用來剪片；否則退回 API 預測時間。可用 `--min-audio-onset-strength` 與 `--max-audio-offset-seconds` 調整門檻。manifest 的 `event_time_source` 與 `audio_calibration_decision` 會記錄實際時間來源和接受/退回原因；`source_video` 只記錄檔名，不寫入本機完整路徑。
 
 每個事件短片是獨立的 ffmpeg 工作，會平行擷取：`--jobs` 控制同時執行的數量（預設為邏輯核心數 / 4，介於 1 到 8），`--preset` 是 libx264 編碼速度（預設 `veryfast`）。libx264 本身已用多執行緒，所以 `--jobs` 開太大不會再變快；`--preset` 越快、檔案越大。在 32 執行緒 CPU（i9-13980HX）上從 1080p 整場影片切 72 段，預設值（`--jobs 8 --preset veryfast`）約 4~5 分鐘，舊設定（`--jobs 1 --preset fast`）約 8~9 分鐘；兩次冷啟動測試分別快 1.98 倍與 1.77 倍（筆電 CPU 滿載會降頻，數字會浮動）；manifest 相同、每段 frame 數相同，總大小從 1.38 GB 降到 1.18 GB。解析度越低，平行的效果越明顯（540p 片段約快 2.8 倍）。短片先寫成 `*.part.mp4`，完成才改名，中斷時不會留下會被略過的殘缺檔。
 
@@ -173,7 +202,7 @@ python sport_hightlight/make_clip.py \
 
 解碼一律使用 CPU：Intel 硬體解碼（`-hwaccel qsv`）會讓片段固定提早 4 格，NVIDIA／Intel 硬體解碼搭配 libx264 也沒有比較快。`--preset` 只對 libx264 有效。指定的硬體編碼器無法使用時，程式會先試編 1 格並直接報錯。硬體編碼的輸出可能因顯卡或驅動版本略有差異。Apple M 系列的 VideoToolbox 尚未支援，需要先在 Mac 上校正品質設定。
 
-整場資料集（指令見「完整轉播模式」）：72 個 20 秒短片，約 1.2 GB（`--preset fast` 時約 1.4 GB），片段之間沒有重疊；依目前配對規則，`positive` 為 16 個、`hard_negative` 為 56 個。`manifest.csv` 除了標籤與時間，還記錄 `game_pk` 與 `source_video`，合併多場比賽時可追溯來源。已存在的短片預設不重新編碼，需要重切請加 `--overwrite`。
+整場資料集的短片視窗可能互相重疊，訓練/驗證切分應以 `game_pk` 為單位，避免同場相鄰片段洩漏到兩邊。`manifest.csv` 除了標籤與時間，也記錄 `game_pk` 與來源影片檔名。短片檔名包含 `game_pk`、原始列號及依切片時間、編碼設定和影片檔案資訊計算的指紋；只有指紋相同的片段會續用，參數或標籤改變時會移除該事件的舊版本。需要強制重切仍可加 `--overwrite`。
 
 ### 篩選事件
 
@@ -191,7 +220,7 @@ python sport_hightlight/make_clip.py \
 ```bash
 python sport_hightlight/make_clip.py \
   --ground-truth sport_hightlight/csv_data/full_game_ground_truth.csv \
-  --video video/eltaMax10_Reds_Brewers_0913.mp4 \
+  --video video/eltaMax10_Reds_Brewers_0913_full.mp4 \
   --out-dir sport_hightlight/dataset/823734_reds_strikeout_homerun \
   --event-types Strikeout "Home Run" --batting-team away
 ```
@@ -264,7 +293,7 @@ conda activate base
 # 1. 產生整場 ground truth
 python sport_hightlight/mlb_highlight_groundtruth.py \
   --game-pk 823734 \
-  --video video/eltaMax10_Reds_Brewers_0913.mp4 \
+  --video video/eltaMax10_Reds_Brewers_0913_full.mp4 \
   --game-offset-seconds 150.5 \
   --out sport_hightlight/csv_data/full_game_ground_truth.csv
 
@@ -274,7 +303,7 @@ rm -rf sport_hightlight/dataset/full_game
 # 3. 依 ground truth 從整場影片平行切出短片（i9-13980HX 約 4~5 分鐘）
 python sport_hightlight/make_clip.py \
   --ground-truth sport_hightlight/csv_data/full_game_ground_truth.csv \
-  --video video/eltaMax10_Reds_Brewers_0913.mp4 \
+  --video video/eltaMax10_Reds_Brewers_0913_full.mp4 \
   --out-dir sport_hightlight/dataset/full_game
 
 # 4. 檢查結果（預期 72 筆、16 個 positive、56 個 hard_negative）

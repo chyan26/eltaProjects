@@ -28,10 +28,13 @@ mlb_events.py
 
 import argparse
 import csv
+import email.utils
 import json
 import os
 import re
+import tempfile
 import time
+from datetime import timedelta
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -110,26 +113,60 @@ def ensure_parent_dir(path: str) -> None:
 
 def write_json_atomic(path: str, obj) -> None:
     ensure_parent_dir(path)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(
+        prefix=os.path.basename(path) + ".", suffix=".tmp",
+        dir=os.path.dirname(os.path.abspath(path)),
+    )
+    os.close(fd)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def write_csv_atomic(path: str, fieldnames: List[str], rows: List[dict]) -> None:
     """先寫暫存檔再替換，避免中途失敗時蓋掉舊的 CSV。"""
     ensure_parent_dir(path)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(
+        prefix=os.path.basename(path) + ".", suffix=".tmp",
+        dir=os.path.dirname(os.path.abspath(path)),
+    )
+    os.close(fd)
+    try:
+        with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        return max(float(value), 0.0)
+    except ValueError:
+        try:
+            retry_at = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at is None:
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        return max((retry_at - datetime.now(timezone.utc)).total_seconds(), 0.0)
 
 
 def _get_json(url: str, retries: int = 3, timeout: int = 30) -> dict:
     last_exc: Optional[Exception] = None
     for attempt in range(retries):
+        retry_after = None
         try:
             resp = requests.get(url, timeout=timeout)
             resp.raise_for_status()
@@ -137,12 +174,14 @@ def _get_json(url: str, retries: int = 3, timeout: int = 30) -> dict:
         except requests.HTTPError as exc:
             last_exc = exc
             status = exc.response.status_code if exc.response is not None else 0
-            if 400 <= status < 500:  # 用戶端錯誤（例如 game_pk 不存在）重試沒有意義
+            if status in {408, 429} and exc.response is not None:
+                retry_after = _retry_after_seconds(exc.response.headers.get("Retry-After"))
+            elif 400 <= status < 500:
                 break
         except (requests.RequestException, ValueError) as exc:
             last_exc = exc
         if attempt < retries - 1:
-            time.sleep(2 ** attempt)
+            time.sleep(retry_after if retry_after is not None else 2 ** attempt)
     raise RuntimeError(f"無法取得 {url}：{last_exc}") from last_exc
 
 
@@ -155,7 +194,7 @@ def fetch_game_content(game_pk: int) -> dict:
 
 
 def load_snapshot(game_pk: int, cache_dir: str = DEFAULT_CACHE_DIR, refresh: bool = False) -> dict:
-    """讀取（或建立）原始 API 快照：{game_pk, fetched_at, feed, content}。"""
+    """讀取（或建立）原始 API 快照，並記錄抓取時可辨識的官方精華數量。"""
     path = os.path.join(cache_dir, f"{game_pk}.json")
     if not refresh and os.path.exists(path):
         with open(path, encoding="utf-8") as f:
@@ -176,6 +215,9 @@ def load_snapshot(game_pk: int, cache_dir: str = DEFAULT_CACHE_DIR, refresh: boo
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "feed": feed,
         "content": content,
+        "official_highlights_count": (
+            len(extract_official_highlights(content, game_pk)) if content is not None else None
+        ),
     }
     write_json_atomic(path, snapshot)
     print(f"      已存快照 {path}")
@@ -208,7 +250,10 @@ def extract_half_inning_markers(feed: dict) -> List[HalfInningMarker]:
     for play in all_plays:
         about = play["about"]
         inning = about["inning"]
-        half = about.get("halfInning", "top")  # "top" 或 "bottom"
+        half = about.get("halfInning")
+        if half not in {"top", "bottom"}:
+            print(f"      警告：第 {inning} 局打席缺少有效的 halfInning，略過半局標記")
+            continue
         key = (inning, half)
         if key in seen:
             continue
@@ -238,7 +283,10 @@ def extract_events(feed: dict) -> List[GameEvent]:
     for play in all_plays:
         about = play["about"]
         inning = about["inning"]
-        half = about.get("halfInning", "top")
+        half = about.get("halfInning")
+        if half not in {"top", "bottom"}:
+            print(f"      警告：第 {inning} 局打席缺少有效的 halfInning，略過事件")
+            continue
         result = play.get("result", {})
         event_name = result.get("event", "")
         is_scoring = bool(about.get("isScoringPlay", False))
@@ -479,12 +527,27 @@ def load_game_data(
 
     print(f"      取得 {len(markers)} 個半局起始時間、{len(events)} 個打席事件")
     if highlights is not None:
+        recorded_count = snapshot.get("official_highlights_count")
+        highlight_count = len(highlights) if recorded_count is None else recorded_count
         matched = sum(1 for e in events if e.highlight_status == "matched")
         ambiguous = sum(1 for e in events if e.highlight_status == "ambiguous")
         print(
-            f"      官方精華 {len(highlights)} 支：配對成功 {matched} 筆、"
+            f"      官方精華 {highlight_count} 支：配對成功 {matched} 筆、"
             f"同分無法判定 {ambiguous} 筆"
         )
+        if game_state == "Final" and highlight_count == 0:
+            print("      警告：比賽已結束但快照中沒有官方精華；精華可能尚未上架，請稍後使用 --refresh 更新")
+        fetched_at = snapshot.get("fetched_at")
+        if game_state == "Final" and fetched_at:
+            try:
+                fetched = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
+                if fetched.tzinfo is None:
+                    fetched = fetched.replace(tzinfo=timezone.utc)
+                cache_age = datetime.now(timezone.utc) - fetched.astimezone(timezone.utc)
+            except ValueError:
+                cache_age = None
+            if cache_age is not None and timedelta(0) <= cache_age < timedelta(hours=6):
+                print("      警告：Final 比賽的快照是在最近 6 小時內抓取；官方精華可能仍在補上，建議稍後加 --refresh")
     return GameData(
         game_pk=game_pk,
         fetched_at=str(snapshot.get("fetched_at", "")),

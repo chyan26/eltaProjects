@@ -14,6 +14,9 @@ MLB game_pk 查詢工具：日期 + 對戰組合 <-> game_pk。
 """
 
 import argparse
+import email.utils
+import time
+from datetime import date, datetime, timezone
 from typing import List, Optional
 
 import requests
@@ -27,13 +30,58 @@ TEAM_ABBR_ALIASES = {
 
 
 def _schedule_games(params: dict) -> List[dict]:
-    resp = requests.get(
-        MLB_SCHEDULE_API,
-        params={"sportId": 1, "hydrate": "team", **params},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    return [g for d in resp.json().get("dates", []) for g in d.get("games", [])]
+    last_exc = None
+    for attempt in range(3):
+        retry_after = None
+        try:
+            resp = requests.get(
+                MLB_SCHEDULE_API,
+                params={"sportId": 1, "hydrate": "team", **params},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            return [g for d in resp.json().get("dates", []) for g in d.get("games", [])]
+        except requests.HTTPError as exc:
+            last_exc = exc
+            status = exc.response.status_code if exc.response is not None else 0
+            if status in {408, 429} and exc.response is not None:
+                retry_after = exc.response.headers.get("Retry-After")
+            elif 400 <= status < 500:
+                break
+        except (requests.RequestException, ValueError) as exc:
+            last_exc = exc
+        if attempt < 2:
+            delay = None
+            if retry_after:
+                try:
+                    delay = max(float(retry_after), 0.0)
+                except ValueError:
+                    try:
+                        retry_at = email.utils.parsedate_to_datetime(retry_after)
+                        if retry_at.tzinfo is None:
+                            retry_at = retry_at.replace(tzinfo=timezone.utc)
+                        delay = max((retry_at - datetime.now(timezone.utc)).total_seconds(), 0.0)
+                    except (TypeError, ValueError, OverflowError):
+                        delay = None
+            time.sleep(delay if delay is not None else 2 ** attempt)
+    raise RuntimeError(f"無法取得 MLB 賽程：{last_exc}") from last_exc
+
+
+def _validate_date(value: str) -> str:
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("日期必須是有效的 YYYY-MM-DD") from exc
+    if parsed.isoformat() != value:
+        raise ValueError("日期必須是 YYYY-MM-DD")
+    return value
+
+
+def _date_argument(value: str) -> str:
+    try:
+        return _validate_date(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _game_summary(game: dict) -> dict:
@@ -53,13 +101,13 @@ def _game_summary(game: dict) -> dict:
 
 
 def _team_matches(query: str, summary: dict, side: str) -> bool:
-    q = query.lower()
+    q = query.strip().lower()
     abbreviation = summary[f"{side}_abbr"].upper()
     aliases = TEAM_ABBR_ALIASES.get(abbreviation, set())
     return (
         q == abbreviation.lower()
         or q in {alias.lower() for alias in aliases}
-        or q in summary[side].lower()
+        or (len(q) >= 3 and q in summary[side].lower())
     )
 
 
@@ -68,6 +116,7 @@ def find_game_pks(date: str, teams: Optional[List[str]] = None) -> List[dict]:
 
     teams 可給 0~2 個；球隊不分主客場。雙重賽會回傳多筆。
     """
+    _validate_date(date)
     teams = teams or []
     results = []
     for game in _schedule_games({"date": date}):
@@ -102,7 +151,7 @@ def _print_game(summary: dict) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="MLB game_pk 與 日期/對戰組合 互相查詢")
-    parser.add_argument("--date", metavar="YYYY-MM-DD", help="比賽日期（美國當地）")
+    parser.add_argument("--date", type=_date_argument, metavar="YYYY-MM-DD", help="比賽日期（美國當地）")
     parser.add_argument("--teams", type=str, nargs="*", default=[], help="球隊名稱或縮寫，最多兩個，例如 reds brewers 或 CIN MIL")
     parser.add_argument("--game-pk", type=int, help="由 game_pk 反查日期與對戰組合")
     args = parser.parse_args()
