@@ -77,24 +77,8 @@
         </label>
         <div class="game-status" id="gameStatus" aria-live="polite"></div>
         <div class="field">
-          <span class="label" data-zh="影片涵蓋範圍">What the video covers</span>
-          <div class="seg" id="modeSeg" role="group" aria-label="Video covers" data-zh-aria-label="影片涵蓋範圍">
-            <button type="button" data-v="full" data-zh="整場比賽">Full game</button>
-            <button type="button" data-v="half" data-zh="單一半局">One half-inning</button>
-          </div>
-        </div>
-        <div class="field" id="fullFields">
           <span class="label" data-zh="第一位打者在影片中的秒數">First batter starts at (seconds into the video)</span>
           <input class="input mono" id="offset" inputmode="decimal">
-        </div>
-        <div class="field" id="halfFields" hidden>
-          <div class="row">
-            <label class="mini-field"><span class="label" data-zh="局">Inning</span><select class="input" id="halfInning"></select></label>
-            <label class="mini-field"><span class="label" data-zh="上 / 下">Top / bottom</span>
-              <select class="input" id="halfSide"><option value="top" data-zh="上半局">Top</option><option value="bottom" data-zh="下半局">Bottom</option></select></label>
-          </div>
-          <label class="check"><input type="checkbox" id="autoAnchor"> <span data-zh="自動找出開始時間">Find the start automatically</span></label>
-          <input class="input mono" id="anchorSeconds" inputmode="decimal" placeholder="Start second" data-zh-placeholder="開始秒數">
         </div>
         <label class="check"><input type="checkbox" id="audio"> <span data-zh="用現場聲音微調時間">Fine-tune timing with crowd sound</span></label>
       </div>

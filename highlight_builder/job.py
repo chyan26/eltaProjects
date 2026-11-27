@@ -34,16 +34,12 @@ TOOLS: Dict[str, Tool] = {
             "game_pk": "positive_int",
             "video": "path",
             "game_offset_seconds": "number",
-            "clip_inning": "positive_int",
-            "clip_half": "half",
-            "anchor_video_seconds": "number",
-            "auto_anchor": "bool",
             "audio_calibrate": "bool",
             "audio_search_before": "number",
             "audio_search_after": "number",
             "out": "path",
         },
-        required=("game_pk", "video", "out"),
+        required=("game_pk", "video", "game_offset_seconds", "out"),
     ),
     "make_clip": Tool(
         script="sport_hightlight/make_clip.py",
@@ -77,7 +73,6 @@ KIND_MESSAGES = {
     "seconds": "Must be a number from 0 to 60.",
     "bool": "Must be true or false.",
     "path": "Must be a path inside the project folder.",
-    "half": "Must be top or bottom.",
     "str_list": "Must be a list of names.",
     "side_list": "Must be a list of away or home.",
     "inning_range": "Must be an object with from and to, where from is not after to.",
@@ -142,8 +137,6 @@ def _check_kind(kind: str, value: Any) -> bool:
         return isinstance(value, bool)
     if kind == "path":
         return is_project_path(value)
-    if kind == "half":
-        return value in ("top", "bottom")
     if kind == "str_list":
         return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value) and len(set(value)) == len(value)
     if kind == "side_list":

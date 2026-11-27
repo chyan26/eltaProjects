@@ -1,5 +1,7 @@
 import argparse
+import contextlib
 import csv
+import io
 import json
 import shutil
 import tempfile
@@ -24,12 +26,12 @@ class SnapshotRegressionTests(unittest.TestCase):
             data = mlb_events.load_game_data(900001, temp_dir)
 
         self.assertEqual(data.game_state, "Final")
-        self.assertEqual(len(data.markers), 1)
+        self.assertIsNotNone(data.game_start_time)
         self.assertEqual(len(data.events), 1)
         self.assertEqual(data.events[0].highlight_status, "matched")
         self.assertEqual(data.events[0].highlight.title, "Jordan Walker homers")
 
-    def test_missing_half_inning_is_skipped(self):
+    def test_game_start_time_does_not_depend_on_half_inning_metadata(self):
         feed = {
             "liveData": {
                 "plays": {
@@ -44,9 +46,28 @@ class SnapshotRegressionTests(unittest.TestCase):
             }
         }
 
+        self.assertEqual(
+            mlb_events.extract_game_start_time(feed).isoformat(),
+            "2026-10-28T19:00:00+00:00",
+        )
+
         with patch("builtins.print"):
-            self.assertEqual(mlb_events.extract_half_inning_markers(feed), [])
             self.assertEqual(mlb_events.extract_events(feed), [])
+
+    def test_game_start_time_does_not_fall_forward_to_a_later_play(self):
+        feed = {
+            "liveData": {
+                "plays": {
+                    "allPlays": [
+                        {"about": {}},
+                        {"about": {"startTime": "2026-10-28T19:05:00Z"}},
+                    ]
+                }
+            }
+        }
+
+        with patch("builtins.print"):
+            self.assertIsNone(mlb_events.extract_game_start_time(feed))
 
     def test_transient_api_status_honors_retry_after(self):
         rate_limited = mlb_events.requests.Response()
@@ -71,28 +92,31 @@ class GroundTruthTests(unittest.TestCase):
     def test_alignment_converts_api_event_time_to_video_seconds(self):
         snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
         event = mlb_events.extract_events(snapshot["feed"])[0]
-        marker = mlb_events.extract_half_inning_markers(snapshot["feed"])[0]
-        alignment = groundtruth.Alignment(
-            method="manual-full",
-            anchor_video_seconds=10.0,
-            anchor_inning=1,
-            anchor_half="top",
-            anchor_api_time=marker.start_time,
-            offsets=[
-                groundtruth.InningOffset(
-                    inning=1,
-                    half="top",
-                    offset_seconds=10.0 - marker.start_time.timestamp(),
-                )
-            ],
+        game_start_time = mlb_events.extract_game_start_time(snapshot["feed"])
+        args = argparse.Namespace(
+            game_pk=900001, video="game.mp4", audio_calibrate=False, game_offset_seconds=10.0,
         )
-        args = argparse.Namespace(game_pk=900001, video="game.mp4", audio_calibrate=False)
+        with patch("builtins.print"):
+            alignment = groundtruth.compute_alignment(
+                args,
+                argparse.Namespace(game_start_time=game_start_time),
+            )
         video = groundtruth.VideoInfo("game.mp4", 100, 30.0, 3000, 100.0)
 
         row = groundtruth.build_rows(args, [event], alignment, video)[0]
 
         self.assertEqual(row["predicted_video_seconds"], "25.00")
         self.assertEqual(row["in_video_range"], True)
+
+    def test_groundtruth_cli_requires_full_game_offset_and_rejects_half_mode(self):
+        parser = groundtruth.build_parser()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["--game-pk", "900001", "--video", "game.mp4"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args([
+                "--game-pk", "900001", "--video", "game.mp4",
+                "--game-offset-seconds", "10", "--clip-inning", "2",
+            ])
 
     def test_pause_snap_respects_bounds_and_margin(self):
         mc = self.make_clip

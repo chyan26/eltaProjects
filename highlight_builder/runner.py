@@ -115,7 +115,10 @@ def check_prerequisites(job: Job) -> None:
                 f"{video} is a Git LFS placeholder, not the video. Run git lfs pull first.",
                 step["id"],
             )
-    needs_ffmpeg = any(s["tool"] in ("make_clip", "mask_flags") or s.get("args", {}).get("audio_calibrate") or s.get("args", {}).get("auto_anchor") for s in job.steps)
+    needs_ffmpeg = any(
+        s["tool"] in ("make_clip", "mask_flags") or s.get("args", {}).get("audio_calibrate")
+        for s in job.steps
+    )
     if needs_ffmpeg and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         first = next(s["id"] for s in job.steps)
         raise StepFailed(FFMPEG_MISSING, "ffmpeg or ffprobe isn't installed on this computer.", first)

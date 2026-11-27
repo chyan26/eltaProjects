@@ -547,35 +547,15 @@ components:
               $ref: "#/components/schemas/BlurFlagsArgs"
     FindPlaysArgs:
       type: object
-      description: Options of mlb_highlight_groundtruth.py, dashes replaced by underscores.
+      description: Full-game options of mlb_highlight_groundtruth.py, dashes replaced by underscores.
       properties:
         game_pk:
           $ref: "#/components/schemas/GamePkType"
         video:
           $ref: "#/components/schemas/ProjectPathType"
         game_offset_seconds:
-          type:
-            - number
-            - "null"
+          type: number
           minimum: 0
-        clip_inning:
-          type:
-            - integer
-            - "null"
-          minimum: 1
-        clip_half:
-          oneOf:
-            - type: "null"
-            - $ref: "#/components/schemas/InningHalves"
-        anchor_video_seconds:
-          type:
-            - number
-            - "null"
-          minimum: 0
-        auto_anchor:
-          type:
-            - boolean
-            - "null"
         audio_calibrate:
           type:
             - boolean
@@ -595,6 +575,7 @@ components:
       required:
         - game_pk
         - video
+        - game_offset_seconds
         - out
       additionalProperties: false
     CutClipsArgs:

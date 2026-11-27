@@ -53,13 +53,6 @@ DEFAULT_CACHE_DIR = "mlb_cache"
 # --------------------------------------------------------------------------
 
 @dataclass
-class HalfInningMarker:
-    inning: int
-    half: str  # "top" or "bottom"
-    start_time: datetime  # UTC
-
-
-@dataclass
 class OfficialHighlight:
     highlight_id: str
     title: str
@@ -98,7 +91,7 @@ class GameData:
     game_pk: int
     fetched_at: str
     game_state: str
-    markers: List[HalfInningMarker]
+    game_start_time: Optional[datetime]
     events: List[GameEvent]  # 全部打席事件（未篩選），依時間排序
     highlights: Optional[List[OfficialHighlight]]  # None 表示 content API 取不到
 
@@ -225,7 +218,7 @@ def load_snapshot(game_pk: int, cache_dir: str = DEFAULT_CACHE_DIR, refresh: boo
 
 
 # --------------------------------------------------------------------------
-# 2. 從快照整理出事件、半局標記、官方精華
+# 2. 從快照整理出全場起始時間、事件與官方精華
 # --------------------------------------------------------------------------
 
 def parse_iso(ts: str) -> datetime:
@@ -242,34 +235,16 @@ def format_iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def extract_half_inning_markers(feed: dict) -> List[HalfInningMarker]:
-    """從 allPlays 裡抓出每個半局第一個打席的開始時間，當作該半局的錨點時間。"""
-    markers: List[HalfInningMarker] = []
-    seen = set()
+def extract_game_start_time(feed: dict) -> Optional[datetime]:
+    """回傳全場第一個打席的開始時間；不以後續打席代替缺失的起始時間。"""
     all_plays = feed["liveData"]["plays"]["allPlays"]
-    for play in all_plays:
-        about = play["about"]
-        inning = about["inning"]
-        half = about.get("halfInning")
-        if half not in {"top", "bottom"}:
-            print(f"      警告：第 {inning} 局打席缺少有效的 halfInning，略過半局標記")
-            continue
-        key = (inning, half)
-        if key in seen:
-            continue
-        seen.add(key)
-        start_time_str = about.get("startTime")
-        if not start_time_str:
-            # 不改用該半局的第二個打席：那會讓錨點無聲無息地差上好幾分鐘
-            print(f"      警告：第 {inning} 局 {half} 的第一個打席缺少 startTime，沒有此半局標記")
-            continue
-        markers.append(HalfInningMarker(
-            inning=inning,
-            half=half,
-            start_time=parse_iso(start_time_str),
-        ))
-    markers.sort(key=lambda m: m.start_time)
-    return markers
+    if not all_plays:
+        return None
+    start_time = all_plays[0].get("about", {}).get("startTime")
+    if not start_time:
+        print("      警告：全場第一個打席缺少 startTime，無法用它作為全場 anchor")
+        return None
+    return parse_iso(start_time)
 
 
 def extract_events(feed: dict) -> List[GameEvent]:
@@ -512,20 +487,21 @@ def load_game_data(
     cache_dir: str = DEFAULT_CACHE_DIR,
     refresh: bool = False,
 ) -> GameData:
-    """快照 → GameData（所有打席事件 + 半局標記 + 官方精華配對）。"""
+    """快照 → GameData（全場起始時間、所有打席事件與官方精華配對）。"""
     snapshot = load_snapshot(game_pk, cache_dir, refresh)
     feed = snapshot["feed"]
     game_state = feed.get("gameData", {}).get("status", {}).get("abstractGameState", "")
     if game_state and game_state != "Final":
         print(f"      警告：比賽狀態為 {game_state}（非 Final），快取資料可能不完整；可加 --refresh 更新")
 
-    markers = extract_half_inning_markers(feed)
+    game_start_time = extract_game_start_time(feed)
     events = extract_events(feed)
     content = snapshot.get("content")
     highlights = extract_official_highlights(content, game_pk) if content is not None else None
     attach_highlights(events, highlights)
 
-    print(f"      取得 {len(markers)} 個半局起始時間、{len(events)} 個打席事件")
+    print(f"      取得全場起始時間：{format_iso(game_start_time) if game_start_time else '無'}；"
+          f"{len(events)} 個打席事件")
     if highlights is not None:
         recorded_count = snapshot.get("official_highlights_count")
         highlight_count = len(highlights) if recorded_count is None else recorded_count
@@ -552,7 +528,7 @@ def load_game_data(
         game_pk=game_pk,
         fetched_at=str(snapshot.get("fetched_at", "")),
         game_state=game_state,
-        markers=markers,
+        game_start_time=game_start_time,
         events=events,
         highlights=highlights,
     )

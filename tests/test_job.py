@@ -68,6 +68,24 @@ class ParseJobTest(unittest.TestCase):
         del bad["steps"][1]["args"]["out_dir"]
         self.assertIsNotNone(errors_of(bad))
 
+    def test_find_plays_requires_full_game_offset(self):
+        bad = copy.deepcopy(REQUEST)
+        del bad["steps"][0]["args"]["game_offset_seconds"]
+        exc = errors_of(bad)
+        self.assertIsNotNone(exc)
+        self.assertEqual(exc.errors[0].path, ["steps", 0, "args", "game_offset_seconds"])
+
+    def test_half_clip_arguments_are_rejected(self):
+        bad = copy.deepcopy(REQUEST)
+        bad["steps"][0]["args"]["clip_inning"] = 2
+        bad["steps"][0]["args"]["clip_half"] = "bottom"
+        exc = errors_of(bad)
+        self.assertIsNotNone(exc)
+        self.assertEqual(
+            [error.path[-1] for error in exc.errors],
+            ["clip_inning", "clip_half"],
+        )
+
     def test_depends_on_must_point_back(self):
         bad = copy.deepcopy(REQUEST)
         bad["steps"][0]["depends_on"] = ["cut_clips"]

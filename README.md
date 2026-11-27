@@ -67,6 +67,15 @@ python -m pip install git+https://github.com/facebookresearch/sam2.git
 
 程式會透過 Hugging Face 載入 Grounding DINO 與 SAM 2 預訓練模型，第一次執行時需要網路連線並下載模型權重。`--device auto` 依序使用 NVIDIA 顯卡（CUDA）、Apple Silicon 的 MPS，都沒有時使用 CPU；也可用 `--device cuda`、`--device mps` 或 `--device cpu` 指定裝置。使用 CUDA 時，請安裝支援 CUDA 的 PyTorch 版本。
 
+若出現 `Warning: You are sending unauthenticated requests to the HF Hub`，請在目前 shell 設定 `HF_TOKEN`，或執行 `hf auth login`。例如：
+
+```bash
+export HF_TOKEN="hf_..."
+python target_mask/mask_flags.py video/input.mp4 video/masked.mp4
+```
+
+token 應保留在環境變數或 Hugging Face CLI 的本機設定中，不要寫入程式、命令紀錄或 repository。未登入仍可下載這兩個公開模型，只是會有此警告及較低的 API rate limit。
+
 ## MLB 程式執行順序
 
 若不知道比賽的 `game_pk`，先用日期與對戰隊伍查詢；雙重賽可能會列出多場，請選擇正確的 `game_pk`：
@@ -89,51 +98,19 @@ python sport_hightlight/mlb_events.py \
 1. `mlb_highlight_groundtruth.py`：用 `game_pk`、來源影片及 anchor 設定產生含 `predicted_video_seconds` 的 ground truth CSV。此程式會自行載入 MLB 資料（可沿用 `mlb_events.py` 的快取），不必先執行 `mlb_events.py`。
 2. `make_clip.py`：將該 ground truth CSV 與同一支來源影片一起輸入，產生短片和 `manifest.csv`。
 
-`mlb_events.py` 的輸出只有 UTC 事件時間，沒有 `predicted_video_seconds`，不能直接當作 `make_clip.py --ground-truth` 的輸入。下方「產生單一半局 ground truth」或「完整轉播模式」及「產生短片資料集」有完整指令範例。
+`mlb_events.py` 的輸出只有 UTC 事件時間，沒有 `predicted_video_seconds`，不能直接當作 `make_clip.py --ground-truth` 的輸入。下方「全場 ground truth」及「產生短片資料集」有完整指令範例。
 
-## 產生單一半局 ground truth
+## 全場 ground truth
 
-### bottom2
-
-`--auto-anchor` 會自動尋找影片中首次出現的球場畫面與 live scorebug，避免手動輸入影片起始秒數。
+`--game-offset-seconds` 是全場第一個打席開始在影片中的秒數，程式用這個時間和 MLB API 的全場第一個打席時間計算單一偏移量，再換算整場事件時間。
 
 ```bash
 python sport_hightlight/mlb_highlight_groundtruth.py \
   --game-pk 823734 \
-  --video video/eltaMax10_Reds_Brewers_0913_bottom2nd.mp4 \
-  --clip-inning 2 \
-  --clip-half bottom \
-  --auto-anchor \
+  --video video/eltaMax10_Reds_Brewers_0913_full.mp4 \
+  --game-offset-seconds 150.5 \
   --audio-calibrate \
-  --out sport_hightlight/csv_data/bottom2_ground_truth.csv
-```
-
-目前已驗證的結果：
-
-```text
-自動 anchor：約 60.0 秒
-全壘打：約 374.9 秒（約 6:15）
-音訊校準：約 374.3 秒
-```
-
-### top6
-
-```bash
-python sport_hightlight/mlb_highlight_groundtruth.py \
-  --game-pk 823734 \
-  --video video/eltaMax10_Reds_Brewers_0913_top6th.mp4 \
-  --clip-inning 6 \
-  --clip-half top \
-  --auto-anchor \
-  --audio-calibrate \
-  --out sport_hightlight/csv_data/top6_ground_truth.csv
-```
-
-目前已驗證的結果：
-
-```text
-自動 anchor：約 34.5 秒
-top6 全壘打：約 369.5 秒
+  --out sport_hightlight/csv_data/full_game_ground_truth.csv
 ```
 
 `--audio-calibrate` 會在事件附近找音訊能量上升沿，並新增：
@@ -146,17 +123,15 @@ top6 全壘打：約 369.5 秒
 
 ## 事件模式
 
-預設輸出指定半局的所有事件。若只需要得分或關鍵字事件，可加入 `--key-events-only`：
+預設輸出全場所有事件。若只需要得分或關鍵字事件，可加入 `--key-events-only`：
 
 ```bash
 python sport_hightlight/mlb_highlight_groundtruth.py \
   --game-pk 823734 \
-  --video video/eltaMax10_Reds_Brewers_0913_bottom2nd.mp4 \
-  --clip-inning 2 \
-  --clip-half bottom \
-  --auto-anchor \
+  --video video/eltaMax10_Reds_Brewers_0913_full.mp4 \
+  --game-offset-seconds 150.5 \
   --key-events-only \
-  --out sport_hightlight/csv_data/bottom2_key_events.csv
+  --out sport_hightlight/csv_data/full_game_key_events.csv
 ```
 
 事件配對主要依官方精華的 `id`（多半是 play 描述，或「投手-in-play-打者」）、打者與投手姓名、關鍵字中的球員，以及標題內有出現時的局數/半局；同分無法判定時不標記，同一個 play 有多支精華（如 ABS 挑戰）只保留一支。官方精華 URL 是 MLB 提供的剪輯影片，不是本地完整轉播影片中的時間位置。
@@ -181,9 +156,9 @@ python sport_hightlight/mlb_highlight_groundtruth.py \
 
 ```bash
 python sport_hightlight/make_clip.py \
-  --ground-truth sport_hightlight/csv_data/bottom2_ground_truth.csv \
-  --video video/eltaMax10_Reds_Brewers_0913_bottom2nd.mp4 \
-  --out-dir sport_hightlight/dataset/bottom2
+  --ground-truth sport_hightlight/csv_data/full_game_ground_truth.csv \
+  --video video/eltaMax10_Reds_Brewers_0913_full.mp4 \
+  --out-dir sport_hightlight/dataset/full_game
 ```
 
 需要系統安裝 `ffmpeg` 與 `ffprobe`。只有 `highlight_status=matched` 會放進 `positive`，只有 `highlight_status=none` 會放進 `hard_negative`；`ambiguous`、`unknown` 或缺少狀態的事件會排除，避免把尚未確認的事件污染成負樣本。舊版 CSV 若缺少 `highlight_status`，請重新產生 ground truth。短片不進版控（見 `.gitignore`），只保留 `manifest.csv`。
@@ -266,23 +241,7 @@ python3 -m highlight_builder run job.json --demo    # 執行（示範模式）
 python3 -m unittest discover -s tests -t .           # 測試
 ```
 
-## 手動指定 anchor
-
-如果影片的轉播版型不同，或自動偵測找不到正確畫面，可以改用手動 anchor：
-
-```bash
-python sport_hightlight/mlb_highlight_groundtruth.py \
-  --game-pk 823734 \
-  --video video/example.mp4 \
-  --clip-inning 2 \
-  --clip-half bottom \
-  --anchor-video-seconds 60.1 \
-  --out ground_truth.csv
-```
-
-`--anchor-video-seconds` 是指定半局第一個打席開始在影片中的秒數，不一定是影片的第 0 秒。
-
-## 完整轉播模式
+## 全場影片流程
 
 整場錄影是連續錄影時，影片時間與 API 時間的偏移量在全場近乎固定，所以用一個 `--game-offset-seconds`（第一個打席在影片中的秒數）換算全部事件。完整流程（在專案根目錄執行）：
 
@@ -320,21 +279,18 @@ ls sport_hightlight/dataset/full_game/hard_negative | wc -l
 
 這支影片的值是用已知片段的音訊互相關求得：bottom2 為 151.0 秒、top6 為 150.5 秒，相隔約 3,350 秒仍只差 0.5 秒。輸出的全壘打時間（bottom2：2029.4、top6：5401.5）與獨立量測一致。
 
-求得偏移量的方式：有已知片段時，將片段音訊與整場音訊互相關，得到片段在整場的起點，再加上片段的 anchor 減去該半局的 API 相對時間。
-
-> 測試過「逐半局用 scorebug 邊緣搜尋 anchor」，在這支影片上偏差約 ±15 秒且假邊緣多（轉場、重播），不夠精確，因此沒有採用。直接用整場音訊與事件時間求偏移也不可靠（事件附近的起音離散度太大）。若你的錄影有剪接或廣告，偏移量會隨半局變化，這個模式就不適用。
+求得偏移量的方式：有已知片段時，將片段音訊與整場音訊互相關，得到片段在整場的起點，再依該片段 anchor 與 MLB API 事件時間換算全場偏移量。若錄影中有剪接或廣告，單一偏移量可能不適用。
 
 ## 目前限制
 
-- `--auto-anchor` 的視覺啟發式是依目前轉播畫面的球場與右下角 live scorebug 設計；不同電視台或畫面配置可能需要調整。
+- 時間對齊以全場第一個打席和單一時間偏移量為基準；若錄影中有剪接或廣告，需先確保輸入的 offset 適用於全場。
 - 程式使用 API 產生標籤，不會直接從影片畫面辨識事件。
-- `--auto-anchor` 找不到可靠訊號時會停止，請改用手動 anchor。
 - 音訊校準找的是音量上升沿，可能對應播報、觀眾聲或撞擊聲，不保證就是球棒擊球瞬間；應搭配人工抽查與驗證集評估。
 - `game-pk` 必須對應到影片中的同一場比賽。
 
 ## 影片國旗遮罩
 
-`target_mask/mask_flags.py` 是獨立於 ground truth 流程的影片處理工具。它預設以 Grounding DINO 搜尋國旗，並用紅色比例、黃色比例、框的長寬比與面積篩選候選框；SAM 2 再依候選框產生像素級遮罩。遮罩會短暫沿用前幾幀以減少閃爍，放大至原影片尺寸並膨脹後，套用模糊或像素化效果。預設 prompt 針對「旗桿上的中國國旗」及「衣物上的中國國旗徽章」。
+`target_mask/mask_flags.py` 是獨立於 ground truth 流程的影片處理工具。預設以 Grounding DINO 對整幀縮圖同時搜尋人物及「帶五顆黃色星的中國國旗」，並用紅色比例、黃色比例、框面積與標籤類型篩選候選框；SAM 2 再依候選框產生像素級遮罩。不包含 `flag` 的純星星偵測，以及包含 `emblem`、`armband`、`badge`、`coat` 或 `jacket` 的衣物類標籤會直接排除。完全位於人物框內、且面積小於該人物 12% 的小型旗幟圖樣會視為胸章排除，較大的旗幟不受此規則影響。若需要提高小物件召回率，可加上 `--tiles` 啟用重疊的全解析度 tile，但每次偵測在 1080p 影片約會執行 7 次 DINO，速度會明顯變慢。程式比較縮小後的灰階畫面與上次偵測畫面，變化達到門檻或至少每 6 幀時重新執行模型；略過偵測時以 optical flow 追蹤遮罩，明顯場景切換時則清除舊遮罩。
 
 一般像素化輸出：
 
@@ -355,23 +311,27 @@ python target_mask/mask_flags.py \
   --max-frames 300
 ```
 
-`debug` 模式會在遮罩區域加上綠色效果，並以黃色框和分數標示偵測結果；`--max-frames 300` 限制處理前 300 幀，0（預設值）則處理整部影片。輸出影片使用 H.264 編碼，並在來源有音訊時複製音訊串流。請確認系統已安裝 `ffmpeg`。
+`debug` 模式會在遮罩區域加上綠色效果，並以黃色框和分數標示偵測結果；`--max-frames 300` 限制處理前 300 幀，0（預設值）則處理整部影片。輸出影片使用 H.264 編碼，只使用來源的第一個音訊串流。MXF 輸入以 FFmpeg 解碼，對標記為交錯掃描的影格使用 `bwdif` 反交錯，輸出為逐行影像、每個輸入影格產生一個輸出影格；不會保留交錯格式。MXF 輸入輸出成 MP4 或 M4V 時，第一個音訊串流會轉成 AAC，其他情況則複製音訊串流。請確認系統已安裝 `ffmpeg`。若來源有多個音訊串流，其他串流不會包含在輸出中。
 
 常用參數如下：
 
 | 參數 | 預設值 | 用途 |
 | --- | --- | --- |
 | `--mode` | `blur` | 遮罩效果：`blur`、`pixelate` 或 `debug` |
-| `--prompt` | 中國國旗旗幟與衣物徽章 | Grounding DINO 文字提示；依其慣例使用小寫句子並以句點結尾 |
+| `--prompt` | 人物 + 帶五顆黃色星的中國國旗 | Grounding DINO 文字提示；保留 `person` 才能排除衣物上的小型胸章 |
 | `--device` | `auto` | 運算裝置：`auto`、`cuda`、`mps` 或 `cpu` |
 | `--box-thr`、`--text-thr` | `0.10`、`0.10` | 偵測框與文字分數門檻 |
-| `--det-width` | `960` | 偵測與分割使用的縮圖寬度 |
-| `--hold` | `3` | 在當前遮罩之外，合併最多 3 個先前影格的遮罩以減少閃爍 |
+| `--det-width` | `960` | 整圖偵測使用的縮圖寬度 |
+| `--hold` | `6` | 遮罩在重新偵測之間保留與衰減的影格時間尺度 |
+| `--scene-change-threshold` | `0.08` | 與上次偵測畫面的平均灰階差異達此值（0–1）時才重新偵測；設為 `0` 可每幀偵測 |
+| `--scene-cut-threshold` | `0.15` | 平均灰階差異達此值時清除舊遮罩，以免跨場景殘留 |
 | `--dilate` | `15` | 全尺寸遮罩膨脹像素數；設為 0 可停用 |
 | `--max-boxes` | `5` | 每幀最多處理的偵測框數 |
+| `--detect-every` | `6` | 即使畫面變化不大，至少每隔幾幀偵測一次 |
+| `--tiles` | 關閉 | 啟用重疊 tile，提高小物件召回率，但每次偵測會增加為 7 次 DINO |
 
-偵測門檻也可用 `--min-aspect`、`--min-red-ratio`、`--min-yellow-ratio` 與 `--min-area-ratio` 調整。程式只會處理符合目前 prompt 與顏色/形狀條件的目標；不同旗幟、徽章、畫面色彩或轉播版型可能需要調整 prompt 和門檻，請先用 `debug` 模式抽查結果。這是逐幀偵測與分割，不保證每一幀都能正確追蹤目標。
+偵測門檻也可用 `--min-aspect`、`--min-red-ratio`、`--min-yellow-ratio` 與 `--max-area-ratio` 調整。場景變化使用縮小灰階影格相對於上次模型偵測影格的平均絕對差異；若旗幟移動但全畫面變化仍低於門檻，程式會沿用舊遮罩直到差異累積到門檻，因此仍可能短暫錯位。不同旗幟、徽章、畫面色彩或轉播版型可能需要調整 prompt 和門檻，請先用 `debug` 模式抽查結果。
 
 ## 下一步
 
-可以使用 `sport_hightlight/csv_data/bottom2_ground_truth.csv` 作為開發樣本，調整影片特徵與偵測規則，再用 `sport_hightlight/csv_data/top6_ground_truth.csv` 作為未參與調參的驗證樣本，計算精華事件偵測的 precision、recall 與時間誤差。
+使用整場比賽的 ground truth 開發與驗證；資料切分應以 `game_pk` 為單位，將不同比賽分到訓練集與驗證集，避免同場片段洩漏。

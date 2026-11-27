@@ -27,8 +27,7 @@
   // ------------------------------------------------------------------ state
   const STORE = "hb-tool-v1";
   const defaults = {
-    videoPath: "video/eltaMax10_Reds_Brewers_0913.mp4", gamePk: 823734, mode: "full", offset: 150.5,
-    halfInning: 2, halfSide: "bottom", autoAnchor: true, anchorSeconds: "", audio: true,
+    videoPath: "video/eltaMax10_Reds_Brewers_0913.mp4", gamePk: 823734, offset: 150.5, audio: true,
     types: ["Strikeout", "Home Run"], teams: [], role: "bat", batters: [], pitchers: [],
     innFrom: 1, innTo: 9, scoring: false, official: false, pre: 8, post: 12, outDir: "", outEdited: false,
     overwrite: false, blur: false, blurMode: "blur", view: "multi", showCmds: false, lastJobId: null,
@@ -73,7 +72,6 @@
   function matches(ignoreTypes = false) {
     if (!R.game) return [];
     return R.game.plays.filter((p) => {
-      if (S.mode === "half" && (p.inning !== Number(S.halfInning) || p.half !== S.halfSide)) return false;
       if (!ignoreTypes && S.types.size && !S.types.has(p.event_type)) return false;
       if (S.teams.size) {
         const side = S.role === "bat" ? battingSide(p.half) : (battingSide(p.half) === "away" ? "home" : "away");
@@ -91,7 +89,6 @@
 
   function otherFilters() {
     const parts = [];
-    if (S.mode === "half") parts.push(t(`inning ${S.halfInning} ${S.halfSide}`, `第 ${S.halfInning} 局${S.halfSide === "top" ? "上" : "下"}`));
     if (S.teams.size) parts.push([...S.teams].map(teamShort).join(" + ") + (S.role === "bat" ? t(" batting", " 打擊") : t(" pitching", " 投球")));
     const people = [...S.batters, ...S.pitchers];
     if (people.length) parts.push(people.length > 2 ? t(`${people.length} players`, `${people.length} 位球員`) : people.join(", "));
@@ -110,7 +107,7 @@
     if (S.innFrom !== 1 || S.innTo !== 9) parts.push(t(`Innings ${S.innFrom}–${S.innTo}`, `第 ${S.innFrom}–${S.innTo} 局`));
     if (S.scoring) parts.push(t("Scoring only", "只看得分"));
     if (S.official) parts.push(t("Official highlights only", "只看官方精華"));
-    parts.push(S.mode === "full" ? t("Full game", "整場比賽") : t(`Inning ${S.halfInning} ${S.halfSide}`, `第 ${S.halfInning} 局${S.halfSide === "top" ? "上" : "下"}`));
+    parts.push(t("Full game", "整場比賽"));
     parts.push(t(`${S.pre} s before, ${S.post} s after`, `事件前 ${S.pre} 秒、後 ${S.post} 秒`));
     if (n !== undefined) parts.push(clipsN(n));
     return parts;
@@ -128,12 +125,7 @@
   // ------------------------------------------------------------------ request (JobCreateRequest)
   function buildRequest(requestId) {
     const csv = `sport_hightlight/csv_data/${S.gamePk}_ground_truth.csv`;
-    const a1 = { game_pk: Number(S.gamePk), video: S.videoPath };
-    if (S.mode === "full") a1.game_offset_seconds = Number(S.offset);
-    else {
-      a1.clip_inning = Number(S.halfInning); a1.clip_half = S.halfSide;
-      if (S.autoAnchor) a1.auto_anchor = true; else a1.anchor_video_seconds = Number(S.anchorSeconds);
-    }
+    const a1 = { game_pk: Number(S.gamePk), video: S.videoPath, game_offset_seconds: Number(S.offset) };
     if (S.audio) a1.audio_calibrate = true;
     a1.out = csv;
     const a2 = { ground_truth: csv, video: S.videoPath, out_dir: S.outDir, pre_seconds: S.pre, post_seconds: S.post, overwrite: S.overwrite };
@@ -182,16 +174,7 @@
   function renderSetup() {
     $("#videoPath").value = S.videoPath;
     $("#gamePk").value = S.gamePk;
-    setSeg("#modeSeg", S.mode);
-    $("#fullFields").hidden = S.mode !== "full";
-    $("#halfFields").hidden = S.mode !== "half";
     $("#offset").value = S.offset;
-    $("#halfInning").innerHTML = Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${t(`Inning ${i + 1}`, `第 ${i + 1} 局`)}</option>`).join("");
-    $("#halfInning").value = S.halfInning;
-    $("#halfSide").value = S.halfSide;
-    $("#autoAnchor").checked = S.autoAnchor;
-    $("#anchorSeconds").hidden = S.autoAnchor;
-    $("#anchorSeconds").value = S.anchorSeconds;
     $("#audio").checked = S.audio;
     renderVideos();
     renderGameStatus();
@@ -250,10 +233,9 @@
     const n = matches().length;
     if (n !== lastCount) { el.textContent = n; el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop"); lastCount = n; }
     el.classList.toggle("zero", n === 0);
-    const total = S.mode === "half" ? R.game.plays.filter((p) => p.inning === Number(S.halfInning) && p.half === S.halfSide).length : R.game.plate_appearances;
     const others = otherFilters();
     const typesText = S.types.size ? t(`${S.types.size} play types`, `${S.types.size} 種事件類型`) : t("all play types", "所有事件類型");
-    const base = n === 0 ? t("Nothing matches. Try removing a filter.", "沒有符合的事件，試著移除一個篩選條件。") : t(`of ${total} in ${S.mode === "half" ? "this half-inning" : "this game"}`, `${S.mode === "half" ? "本半局" : "本場"}共 ${total} 個`);
+    const base = n === 0 ? t("Nothing matches. Try removing a filter.", "沒有符合的事件，試著移除一個篩選條件。") : t(`of ${R.game.plate_appearances} in this game`, `本場共 ${R.game.plate_appearances} 個`);
     $("#countOf").textContent = base + " · " + typesText + (others.length ? t(` · also filtering: ${others.join(", ")}`, ` · 另外套用：${others.join("、")}`) : "");
   }
 
@@ -712,22 +694,9 @@
     if (!b) return;
     if (b.dataset.video) {
       S.videoPath = b.dataset.video;
-      // Half-inning recordings are named like ..._bottom2nd.mp4 / ..._top6th.mp4
-      const m = S.videoPath.match(/_(top|bottom)(\d+)(?:st|nd|rd|th)\.[a-z0-9]+$/i);
-      if (m) {
-        S.mode = "half"; S.halfSide = m[1].toLowerCase(); S.halfInning = Number(m[2]); S.autoAnchor = true;
-        let msg = t(`Set to the ${S.halfSide} of inning ${m[2]} from the file name.`, `已依檔名設定為第 ${m[2]} 局${S.halfSide === "top" ? "上" : "下"}。`);
-        // Only one team bats in a half-inning; a team filter for the other side would match nothing.
-        if (S.teams.size && R.game && !matches().length) {
-          S.teams.clear();
-          msg += t(" Team filter cleared: the other team doesn't bat in this half.", " 已清除隊伍篩選：這個半局只有另一隊打擊。");
-        }
-        toast(msg);
-      }
       renderSetup(); changed();
     }
     else if (b.id === "loadGame") loadGame();
-    else if (b.closest("#modeSeg")) { S.mode = b.dataset.v; renderSetup(); changed(); }
     else if (b.dataset.type) { S.types.has(b.dataset.type) ? S.types.delete(b.dataset.type) : S.types.add(b.dataset.type); changed(); }
     else if (b.dataset.group && R.game) { R.game.play_types.forEach(({ event_type: x }) => { if (GROUPS[b.dataset.group](x)) S.types.add(x); }); changed(); }
     else if (b.dataset.team) { S.teams.has(b.dataset.team) ? S.teams.delete(b.dataset.team) : S.teams.add(b.dataset.team); changed(); }
@@ -803,13 +772,9 @@
   const bindInput = (id, key, fn = (v) => v, rerender = changed) => $(id).addEventListener("input", (e) => { S[key] = fn(e.target.value); rerender(); });
   bindInput("#videoPath", "videoPath", (v) => v.trim(), () => { renderVideos(); changed(); });
   bindInput("#offset", "offset", (v) => v);
-  bindInput("#anchorSeconds", "anchorSeconds", (v) => v);
   bindInput("#outDir", "outDir", (v) => { S.outEdited = true; return v.trim(); });
   $("#playerSearch").addEventListener("input", renderPlays);
   $("#gamePk").addEventListener("keydown", (e) => { if (e.key === "Enter") loadGame(); });
-  $("#halfInning").addEventListener("change", (e) => { S.halfInning = Number(e.target.value); changed(); });
-  $("#halfSide").addEventListener("change", (e) => { S.halfSide = e.target.value; changed(); });
-  $("#autoAnchor").addEventListener("change", (e) => { S.autoAnchor = e.target.checked; $("#anchorSeconds").hidden = S.autoAnchor; changed(); });
   $("#audio").addEventListener("change", (e) => { S.audio = e.target.checked; changed(); });
   $("#innFrom").addEventListener("change", (e) => { S.innFrom = Number(e.target.value); if (S.innTo < S.innFrom) S.innTo = S.innFrom; changed(); });
   $("#innTo").addEventListener("change", (e) => { S.innTo = Number(e.target.value); if (S.innFrom > S.innTo) S.innFrom = S.innTo; changed(); });
